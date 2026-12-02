@@ -1,0 +1,51 @@
+name: Language Lab auth and reporting regression
+
+on:
+  pull_request:
+    paths:
+      - app.py
+      - asgi.py
+      - mgc/**
+      - mgc_core/**
+      - requirements.txt
+      - scripts/daily_user_stats.py
+      - docker-compose.telegram-stats.yml
+      - .env.telegram-stats.example
+      - tests/v57_authorization_matrix_test.py
+      - tests/v573_config_extraction_test.py
+      - tests/v575_auth_core_test.py
+      - tests/v575_auth_runtime_test.py
+      - tests/v582_auth_router_core_test.py
+      - tests/v632_daily_user_stats_test.py
+      - .github/workflows/language-lab-runtime-regression.yml
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and verify declared dependencies
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pip check
+      - name: Validate authentication and deployment configuration
+        run: |
+          python tests/v573_config_extraction_test.py
+          python tests/v575_auth_core_test.py
+          python tests/v582_auth_router_core_test.py
+          python tests/v575_auth_runtime_test.py
+          python tests/v57_authorization_matrix_test.py
+      - name: Validate daily stats without sending Telegram messages
+        run: python -m pytest -q tests/v632_daily_user_stats_test.py

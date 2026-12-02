@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Response  # noqa: E402
 from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import DateTime, ForeignKey, Integer, String, create_engine  # noqa: E402
+from sqlalchemy import DateTime, ForeignKey, Integer, String, create_engine, select  # noqa: E402
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 from mgc.routers.auth import build_auth_router  # noqa: E402
@@ -61,7 +61,7 @@ def make_password_hash(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
-    return stored == "hash:" + password
+    return stored in {"hash:" + password, "legacy:" + password}
 
 
 def token_digest(value: str) -> str:
@@ -130,6 +130,7 @@ router = build_auth_router(
     current_user=current_user,
     make_password_hash=make_password_hash,
     verify_password=verify_password,
+    password_hash_needs_upgrade=lambda stored: stored.startswith("legacy:"),
     token_digest=token_digest,
     rate_limit=rate_limit,
     audit_event=audit_event,
@@ -175,11 +176,18 @@ assert client.post(
 assert client.post(
     "/api/login", json={"username": "router.user", "password": "wrong-pass"}
 ).status_code == 401
+with SessionLocal() as db:
+    account = db.scalar(select(User).where(User.username == "router.user"))
+    account.password_hash = "legacy:StrongPass123!"
+    db.commit()
+
 logged_in = client.post(
     "/api/login", json={"username": "router.user", "password": "StrongPass123!"}
 )
 assert logged_in.status_code == 200, logged_in.text
 assert events[-1] == "auth.login"
+with SessionLocal() as db:
+    assert db.scalar(select(User.password_hash).where(User.username == "router.user")) == "hash:StrongPass123!"
 me = client.get("/api/me")
 assert me.status_code == 200 and me.json()["username"] == "core-user"
 assert client.get("/api/auth/oidc/login").status_code == 404

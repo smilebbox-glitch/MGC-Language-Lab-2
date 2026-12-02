@@ -67,29 +67,33 @@ def collect(db, tz: ZoneInfo, now: datetime | None = None) -> dict:
     now_local = (now or datetime.now(timezone.utc)).astimezone(tz)
     start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
     start = start_local.astimezone(timezone.utc)
+    end = (start_local + timedelta(days=1)).astimezone(timezone.utc)
     day_key = start_local.date().isoformat()
 
-    def since(model, column, user_column):
-        return select(user_column.label("uid")).where(column >= start, user_column.is_not(None))
+    def within_day(column):
+        return column >= start, column < end
 
-    logins = select(AuditLog.actor_user_id.label("uid")).where(
-        AuditLog.event_type.in_(("auth.login", "auth.register")),
-        AuditLog.created_at >= start,
-        AuditLog.actor_user_id.is_not(None),
-    )
+    def active_users(column, user_column):
+        return select(user_column.label("uid")).where(*within_day(column), user_column.is_not(None))
+
+    auth_users = active_users(AuditLog.created_at, AuditLog.actor_user_id)
+    logins = auth_users.where(AuditLog.event_type.in_(("auth.login", "auth.oidc.login")))
+    registrations = auth_users.where(AuditLog.event_type == "auth.register")
     activity = [
         logins,
-        since(PracticeResult, PracticeResult.created_at, PracticeResult.user_id),
-        since(GameSession, GameSession.created_at, GameSession.user_id),
-        since(QuestionAttempt, QuestionAttempt.created_at, QuestionAttempt.user_id),
-        since(XPEvent, XPEvent.created_at, XPEvent.user_id),
-        since(ExamResult, ExamResult.created_at, ExamResult.user_id),
-        select(PilotDailyUsage.user_id.label("uid")).where(PilotDailyUsage.day_key == day_key),
+        registrations,
+        active_users(PracticeResult.created_at, PracticeResult.user_id),
+        active_users(GameSession.created_at, GameSession.user_id),
+        active_users(QuestionAttempt.created_at, QuestionAttempt.user_id),
+        active_users(XPEvent.created_at, XPEvent.user_id),
+        active_users(ExamResult.created_at, ExamResult.user_id),
+        # Quota day_key follows the app host calendar, not STATS_TIMEZONE.
+        active_users(PilotDailyUsage.updated_at, PilotDailyUsage.user_id),
     ]
     active_ids = union(*activity).subquery()
     active = int(db.scalar(select(func.count()).select_from(active_ids)) or 0)
     login_users = int(db.scalar(select(func.count(func.distinct(logins.subquery().c.uid)))) or 0)
-    new_users = int(db.scalar(select(func.count()).select_from(User).where(User.created_at >= start)) or 0)
+    new_users = int(db.scalar(select(func.count()).select_from(User).where(*within_day(User.created_at))) or 0)
     total_users = int(db.scalar(select(func.count()).select_from(User)) or 0)
     return {
         "date": day_key,
@@ -105,7 +109,7 @@ def format_message(stats: dict) -> str:
     return (
         f"MGC Language Lab — {stats['date']}, {stats['time']}\n"
         f"Пользователей сегодня: {stats['active']}\n"
-        f"  • входов в систему: {stats['logins']}\n"
+        f"  • пользователей вошло: {stats['logins']}\n"
         f"  • новых регистраций: {stats['new']}\n"
         f"Всего пользователей: {stats['total']}"
     )
@@ -153,7 +157,7 @@ def seconds_until_next_send(now: datetime, tz: ZoneInfo, at: dtime) -> float:
     target = local.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
     if target <= local:
         target = (target + timedelta(days=1)).replace(hour=at.hour, minute=at.minute)
-    return max(1.0, (target - local).total_seconds())
+    return max(1.0, (target.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds())
 
 
 def main() -> int:
